@@ -11,13 +11,13 @@ using System.Threading.Tasks;
 namespace SP2Chinese
 {
     /// <summary>
-    /// 詞庫自動更新。
+    /// 词库自动更新。
     ///
-    /// 小更新（只改詞庫）：從 GitHub 拉 latest 的 dictionary_zh_cn.tsv，SHA256 校驗通過後
-    /// 交給主執行緒替換並熱重載 —— 玩家不用重裝、不用重啟。
-    /// 大更新（外掛程式碼變了）：只在日誌裡提示，讓玩家去群組/Releases 下載完整包。
+    /// 小更新（只改词库）：从 GitHub 拉 latest 的 dictionary_zh_cn.tsv，SHA256 校验通过后
+    /// 交给主线程替换并热重载 —— 玩家不用重装、不用重启。
+    /// 大更新（插件代码变了）：只在日志里提示，让玩家去群里/Releases 下完整包。
     ///
-    /// 所有網路失敗都靜默降級到本地詞庫。這個類絕不能因為斷網而影響遊戲啟動。
+    /// 所有网络失败都静默降级到本地词库。这个类绝不能因为断网而影响游戏启动。
     /// </summary>
     internal static class DictionaryUpdater
     {
@@ -29,14 +29,14 @@ namespace SP2Chinese
             "https://cdn.jsdelivr.net/gh/7884857/SP2-TraditionalChinese@main/manifest.json",
         };
 
-        // FetchManifest 失敗時把具體原因帶給主執行緒，便於日誌區分「網路不通」和「簽名不對」。
+        // FetchManifest 失败时把具体原因带给主线程，便于日志区分「网络不通」和「签名不对」。
         private static string _manifestError;
 
         /// <summary>
-        /// 已下載並校驗通過的詞庫。用 volatile 引用把「位元組 + 建置號 + 期望雜湊」作為一個
-        /// 不可變整體交給主執行緒，背景執行緒不再落盤 .download —— 避免「校驗記憶體位元組、卻從
-        /// 可預測檔案複製安裝」的 TOCTOU 視窗，主執行緒安裝前還能再複驗一次雜湊。
-        /// 主執行緒消費後應置 null（見 Plugin.ApplyDownloadedDictionary）。
+        /// 已下载并校验通过的词库。用 volatile 引用把「字节 + 构建号 + 期望哈希」作为一个
+        /// 不可变整体交给主线程，后台线程不再落盘 .download —— 避免「校验内存字节、却从
+        /// 可预测文件复制安装」的 TOCTOU 窗口，主线程安装前还能再复验一次哈希。
+        /// 主线程消费后应置 null（见 Plugin.ApplyDownloadedDictionary）。
         /// </summary>
         internal sealed class Download
         {
@@ -72,6 +72,7 @@ namespace SP2Chinese
 
         // 允许的最大下载体积（当前词典约 795 KB；给未来增长留足余量，同时挡住超大文件 DoS）。
         private const int MaxDictionaryBytes = 8 * 1024 * 1024;
+        internal static volatile bool LastErrorRetryable;
 
         internal static void Kick(string localDictPath, string localVersion)
         {
@@ -79,14 +80,11 @@ namespace SP2Chinese
             Task.Run(() => Run(localDictPath, localVersion));
         }
 
-        /// <summary>
-        /// 网络类失败后由主线程调用，重置一次性闸门再试一次。成功拿到新词库后不再重试。
-        /// 保持单生产者：只有 _started 被原子地清零，后台 Run 才会再跑一个。
-        /// </summary>
         internal static void Retry(string localDictPath, string localVersion)
         {
-            if (Pending != null) return;                 // 已有下载待消费，不必再检查
+            if (Pending != null) return;
             if (Interlocked.CompareExchange(ref _started, 0, 1) != 1) return;
+            LastErrorRetryable = false;
             LastStatus = null;
             Task.Run(() => Run(localDictPath, localVersion));
         }
@@ -94,11 +92,13 @@ namespace SP2Chinese
         private static void Run(string localDictPath, string localVersion)
         {
             RemoteModVersion = null;
+            LastErrorRetryable = false;
             try
             {
                 var json = FetchManifest();
                 if (string.IsNullOrEmpty(json))
                 {
+                    LastErrorRetryable = true;
                     LastStatus = _manifestError ?? "manifest 獲取失敗，使用本地詞庫";
                     return;
                 }
@@ -139,7 +139,7 @@ namespace SP2Chinese
                 var localBuild = ReadLocalBuild(localDictPath);
                 if (localBuild > 0)
                 {
-                    // 遠端沒寫版本號（舊 manifest）或版本不高於本地，都保留本地：
+                    // 远程没写版本号（老 manifest）或版本不高于本地，都保留本地：
                     // 本地带版本号说明是比线上更新的构建，覆盖只会把修复打回去。
                     if (remoteBuild == 0 || remoteBuild <= localBuild)
                     {
@@ -160,17 +160,15 @@ namespace SP2Chinese
                     LastStatus = "manifest 裡沒有字典地址";
                     return;
                 }
-                // 下載位址完全由 manifest 指定：限制 scheme 與 host，避免被改成 http://
-                // 或指向任意第三方主機（配合無簽名 manifest 的供應鏈風險）。
+                // 下载地址完全由 manifest 指定：限制 scheme 与 host，避免被改成 http://
+                // 或指向任意第三方主机（配合无签名 manifest 的供应链风险）。
                 if (!IsAllowedDictionaryUrl(url))
                 {
                     LastStatus = "字典地址不在允许列表，已拒绝下载";
                     return;
                 }
 
-                // 期望哈希必须在下载前就确定，且缺失时直接拒绝（fail-closed）。
-                // 旧实现 `if (!string.IsNullOrEmpty(expect) && ...)` 在哈希缺失时会
-                // 跳过校验，损坏或被篡改的下载会被直接接受。
+                // 期望哈希必须在下载前确定，缺失时直接拒绝（fail-closed）。
                 var expect = Str(manifest, "dictSha256");
                 if (string.IsNullOrEmpty(expect))
                 {
@@ -192,7 +190,8 @@ namespace SP2Chinese
                 }
                 if (body == null)
                 {
-                    LastStatus = "词库下载失败或超过大小上限，继续用本地版本";
+                    LastErrorRetryable = true;
+                    LastStatus = "詞庫下載失敗或超过大小上限，继续用本地版本";
                     return;
                 }
 
@@ -206,13 +205,12 @@ namespace SP2Chinese
                 var build = remoteBuild > 0
                     ? remoteBuild.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     : null;
-                // 单个 volatile 引用整体发布：主线程拿到的永远是「已校验的这一份字节 +
-                // 与之对应的构建号」，不存在两个字段先后写入的竞态。
                 Pending = new Download(body, build, actual, remoteDictId);
                 LastStatus = "已下载新词库 " + remoteDictId + "（" + (body.Length / 1024) + " KB），等待热重载";
             }
             catch (Exception e)
             {
+                LastErrorRetryable = true;
                 LastStatus = "更新检查异常：" + e.GetType().Name + "：" + e.Message;
             }
         }
@@ -260,22 +258,22 @@ namespace SP2Chinese
 
         private static string FetchManifest()
         {
-            // manifest 與簽名逐個來源並行請求：最快的驗簽通過就採納並立即取消其餘來源，
-            // 整體耗時約等於最快的可用來源，失敗時繼續用快取/本地詞庫。
+            // manifest 与签名逐个源并行请求：最快的验签通过就采纳并立即取消其余源，
+            // 整体耗时约等于最快的可用源，失败时继续用缓存/本地词库。
             _manifestError = "manifest 獲取失敗，使用本地詞庫";
             using (var winnerCts = new CancellationTokenSource())
             {
                 var ct = winnerCts.Token;
                 var pending = new List<Task<ManifestFetch>>(ManifestUrls.Length);
 
-                // 主源優先：先單獨給第一個來源 700ms，驗簽通過就直接採納；
-                // 逾時/失敗再並行拉其餘來源，不拖慢整體。
-                var primary = Task.Run(() => FetchOneManifest(ManifestUrls[0], ct));
-                pending.Add(primary);
-                if (Task.WaitAny(new Task[] { primary }, 700) == 0)
+                // Gitee 优先：先单独给它 700ms，验签通过就直接采纳；
+                // 超时/失败再并行拉其余源，不拖慢整体。
+                var gitee = Task.Run(() => FetchOneManifest(ManifestUrls[0], ct));
+                pending.Add(gitee);
+                if (Task.WaitAny(new Task[] { gitee }, 700) == 0)
                 {
-                    ManifestFetch primaryResult = primary.GetAwaiter().GetResult();
-                    if (!string.IsNullOrEmpty(primaryResult.Text)) return primaryResult.Text;
+                    ManifestFetch giteeResult = gitee.GetAwaiter().GetResult();
+                    if (!string.IsNullOrEmpty(giteeResult.Text)) return giteeResult.Text;
                 }
                 for (var i = 1; i < ManifestUrls.Length; i++)
                 {
@@ -415,14 +413,13 @@ namespace SP2Chinese
             catch { return false; }
         }
 
-        /// <summary>把 GitHub 下載位址換成 jsDelivr 鏡像，raw 被牆時還有一條路。
-        /// 同時相容 manifest 裡的兩種歷史寫法：
+        /// <summary>把 GitHub 下载地址换成 jsDelivr 镜像，raw 被墙时还有一条路。
+        /// 同时兼容 manifest 里的两种历史写法：
         ///   https://github.com/<repo>/raw/main/<file>              （302 跳到 raw.githubusercontent）
         ///   https://raw.githubusercontent.com/<repo>/main/<file>  （当前主地址）
         /// </summary>
         private static string MirrorUrl(string url)
         {
-            // 相容本倉庫與上游路徑寫法
             string rest = null;
             const string markerTw = "/SP2-TraditionalChinese/";
             const string markerCn = "/SP2Chinese/";
@@ -438,7 +435,6 @@ namespace SP2Chinese
                 rest = url.Substring(i + markerCn.Length);
             }
 
-            // github.com/<repo>/raw/main/<file> 裡的 "raw/" 前綴
             if (rest.StartsWith("raw/main/", StringComparison.OrdinalIgnoreCase))
                 rest = rest.Substring("raw/main/".Length);
             else if (rest.StartsWith("main/", StringComparison.OrdinalIgnoreCase))
@@ -535,7 +531,7 @@ namespace SP2Chinese
     }
 
     /// <summary>
-    /// 極簡 JSON 讀取器 —— 只為解析 manifest.json，不引第三方函式庫。
+    /// 极简 JSON 读取器 —— 只为解析 manifest.json，不引第三方库。
     /// 支持对象 / 数组 / 字符串 / 数字 / true / false / null。
     /// </summary>
     internal sealed class MiniJson

@@ -8,8 +8,8 @@ using UnityEngine.SceneManagement;
 namespace SP2Chinese
 {
     /// <summary>
-    /// 把漢化更新提示接入遊戲原生 UI：
-    /// 1. 進入主選單時彈出一次原生「漢化更新」訊息框（唯讀提示 + 「知道了」）；
+    /// 把漢化更新提示接入游戏原生 UI：
+    /// 1. 进入主菜单时弹出一次原生「漢化更新」消息框（只读提示 + 「知道了」）；
     /// 2. 通过 Harmony 拦截 <c>NewsScript.SetNewsText</c> / <c>NewsScript.Start</c> /
     ///    <c>NewsScript.OnWidgetInitialized</c>，将提示拼在官方新闻原文前；
     /// 3. 给原生新闻按钮加 <c>news-button-unseen</c> 未读提醒，点击新闻按钮后（即使离线）清除。
@@ -220,7 +220,7 @@ namespace SP2Chinese
         // ---- Harmony 钩子 ----
 
         /// <summary>
-        /// 攔截 NewsScript.SetNewsText：保存遊戲原文為 base，再把漢化提示頂到最前面。
+        /// 拦截 NewsScript.SetNewsText：保存游戏原文为 base，再把汉化提示顶到最前面。
         /// </summary>
         private static void SetNewsTextPrefix(MonoBehaviour __instance, ref string text)
         {
@@ -269,7 +269,7 @@ namespace SP2Chinese
 
         /// <summary>
         /// 从飞行/设计器返回主菜单时，NewsScript.Start 直接用 _cachedWhatsNewText 覆盖 _newsText.Text，
-        /// 不再走 SetNewsText；這裡當幀補回漢化提示，且不遺失原新聞文本。
+        /// 不再走 SetNewsText；这里当帧补回汉化提示，且不丢失原新闻文本。
         /// </summary>
         private static void OnNewsStartPostfix(MonoBehaviour __instance)
         {

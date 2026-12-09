@@ -37,11 +37,7 @@ namespace SP2Chinese
         private static readonly char[] Digits = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' };
         private static readonly string[] WildcardSep = { Wildcard };
 
-        // "[SaveAircraft]" is a binding reference, not display text: the game swaps it for the
-        // real key combo ("Ctrl + S") before the string reaches the screen. So the rendered
-        // text contains no brackets at all and a dictionary row storing the bracket form can
-        // never match by equality - which used to make all 85 shortcut tooltips silently
-        // untranslatable. Match on the fixed prefix/suffix around the binding instead.
+        // 游戏在渲染前会把 "[SaveAircraft]" 替换为实际按键（如 "Ctrl + S"），因此按固定前后缀匹配。
         private static readonly Regex Shortcut = new Regex(@"\[[A-Za-z][A-Za-z0-9]*\]", RegexOptions.Compiled);
         private readonly Dictionary<char, List<ShortcutEntry>> _shortcutIndex =
             new Dictionary<char, List<ShortcutEntry>>();
@@ -330,6 +326,39 @@ namespace SP2Chinese
         // text around the holes still decides which template wins. Surrounding spaces are part of
         // the capture so ",9"-style alignment padding is absorbed rather than leaked.
         private const string RenderedValue = @"[^\r\n]*?";
+        // 带 C# 数值格式说明符（如 {0:n0} / {0:F1} / {0,8:P1} / {0:0.00}）的占位符只匹配数字，
+        // 避免 "{0:n0} parts" 把 "NovaTheFloof> and i have NO xml modded parts" 整句吞成数字。
+        private const string NumericRenderedValue = @"\s*[-+]?[\d,]+(?:\.\d+)?%?";
+
+        private static bool IsNumericFormatSpecifier(string token)
+        {
+            var colon = token.IndexOf(':');
+            if (colon < 0 || colon + 2 >= token.Length) return false;
+            var fmt = token.Substring(colon + 1, token.Length - colon - 2);
+            if (fmt.Length == 0) return false;
+
+            // 标准数字格式：n/f/d/p/e/c + 可选精度数字（排除 G/g，避免误伤 DateTime 的 {3:G}）。
+            var c0 = fmt[0];
+            if (c0 == 'n' || c0 == 'N' || c0 == 'f' || c0 == 'F' ||
+                c0 == 'd' || c0 == 'D' || c0 == 'p' || c0 == 'P' ||
+                c0 == 'e' || c0 == 'E' || c0 == 'c' || c0 == 'C')
+            {
+                for (var i = 1; i < fmt.Length; i++)
+                    if (fmt[i] < '0' || fmt[i] > '9') return false;
+                return true;
+            }
+
+            // 自定义数字格式：只含 0 # . , % ; + -，且至少含一个 0 或 #（如 0.000 / 00.0000）。
+            var hasDigitToken = false;
+            for (var i = 0; i < fmt.Length; i++)
+            {
+                var c = fmt[i];
+                if (c == '0' || c == '#') hasDigitToken = true;
+                else if (c != '.' && c != ',' && c != '%' && c != ';' && c != '+' && c != '-')
+                    return false;
+            }
+            return hasDigitToken;
+        }
 
         /// <summary>Strips the ,alignment / :format part from a placeholder body ("2:F0" -> "2").</summary>
         private static bool IsAsciiLetter(char c)
@@ -398,7 +427,9 @@ namespace SP2Chinese
                 // English plural suffixes have no Chinese equivalent, so TryFormat drops them.
                 if (m.Index > 0 && IsAsciiLetter(key[m.Index - 1]))
                     pluralGroups.Add(slotGroup[slot]);
-                pattern.Append('(').Append(RenderedValue).Append(')');
+                pattern.Append('(')
+                       .Append(IsNumericFormatSpecifier(m.Value) ? NumericRenderedValue : RenderedValue)
+                       .Append(')');
                 pos = m.Index + m.Length;
             }
             pattern.Append(Regex.Escape(key.Substring(pos))).Append('$');
@@ -568,7 +599,9 @@ namespace SP2Chinese
         /// <summary>True when <paramref name="text"/> has at least one context-scoped override.</summary>
         public bool HasContextOverride(string text)
         {
-            return _contextRules.Count > 0 && !string.IsNullOrEmpty(text) && _contextRules.ContainsKey(text);
+            if (_contextRules.Count == 0 || string.IsNullOrEmpty(text)) return false;
+            if (_contextRules.ContainsKey(text)) return true;
+            return text[0] == ' ' && _contextRules.ContainsKey(text.TrimStart(' '));
         }
 
         public string Apply(string text)
@@ -576,41 +609,93 @@ namespace SP2Chinese
             return Apply(text, null);
         }
 
+        private static bool HasAsciiLetter(string s)
+        {
+            for (var i = 0; i < s.Length; i++)
+                if (IsAsciiLetter(s[i])) return true;
+            return false;
+        }
+
+        private static bool HasTranslatableSignal(string s)
+        {
+            for (var i = 0; i < s.Length; i++)
+            {
+                var c = s[i];
+                if (IsAsciiLetter(c) || c == '(') return true;
+            }
+            return false;
+        }
+
+        private bool TryApplyContext(string text, Func<string> contextProvider, out string translated)
+        {
+            translated = text;
+            if (_contextRules.Count == 0 || contextProvider == null || string.IsNullOrEmpty(text))
+                return false;
+
+            string indent = null;
+            List<ContextRule> rules;
+            if (!_contextRules.TryGetValue(text, out rules))
+            {
+                if (text[0] != ' ') return false;
+                var trimmed = text.TrimStart(' ');
+                if (trimmed.Length == 0 || !_contextRules.TryGetValue(trimmed, out rules))
+                    return false;
+                indent = text.Substring(0, text.Length - trimmed.Length);
+            }
+
+            var ctx = contextProvider();
+            if (string.IsNullOrEmpty(ctx)) return false;
+            for (var r = 0; r < rules.Count; r++)
+            {
+                if (ctx.IndexOf(rules[r].Scope, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    translated = indent != null ? string.Concat(indent, rules[r].Value) : rules[r].Value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>仅尝试上下文作用域覆写，不落回全局词库（用于 MachineIdentifiers 放行项）。</summary>
+        public string ApplyContextOnly(string text, Func<string> contextProvider)
+        {
+            string translated;
+            return TryApplyContext(text, contextProvider, out translated) ? translated : text;
+        }
+
         public string Apply(string text, Func<string> contextProvider)
         {
             if (string.IsNullOrEmpty(text)) return text;
+            // 纯标量数值/符号（如仪表读数 248.3、坐标、角度 -12.5°）直接短路，不进正则也不污染缓存。
+            if (!HasTranslatableSignal(text)) return text;
 
-            if (_contextRules.Count > 0 && contextProvider != null &&
-                _contextRules.TryGetValue(text, out var rules))
+            string ctxTranslated;
+            if (TryApplyContext(text, contextProvider, out ctxTranslated))
+                return ctxTranslated;
+
+            // 纯中文直接短路；中英混排（如中文玩家 ID 拼入英文击杀播报）继续走模板匹配，
+            // 但不写入 _cache 也不记 Miss，避免玩家名污染缓存或把已译中英混排刷进漏译日志。
+            var hasCjk = ContainsCjk(text);
+            if (hasCjk && !HasAsciiLetter(text) && !_map.ContainsKey(text)) return text;
+
+            if (!hasCjk)
             {
-                var ctx = contextProvider();
-                if (!string.IsNullOrEmpty(ctx))
+                string cached;
+                if (_cache.TryGetValue(text, out cached))
                 {
-                    for (var r = 0; r < rules.Count; r++)
-                    {
-                        if (ctx.IndexOf(rules[r].Scope, StringComparison.OrdinalIgnoreCase) >= 0)
-                            return rules[r].Value;
-                    }
+                    _cacheHits++;
+                    return cached;
                 }
-            }
-
-            // 已译中文（含回写触发的二次 Apply）：直接返回，不缓存也不记 Miss。
-            // 不缓存是为了让字典里若真有中文 key（当前为 0 条）时仍可命中；
-            // 这类字符串数量不稳定，缓存收益低而污染风险高。
-            if (ContainsCjk(text) && !_map.ContainsKey(text)) return text;
-
-            string cached;
-            if (_cache.TryGetValue(text, out cached))
-            {
-                _cacheHits++;
-                return cached;
             }
 
             _cacheMisses++;
             var result = ApplyUncached(text);
 
-            if (_cache.Count >= CacheLimit) _cache.Clear();
-            _cache[text] = result;
+            if (!hasCjk)
+            {
+                if (_cache.Count >= CacheLimit) _cache.Clear();
+                _cache[text] = result;
+            }
             return result;
         }
 
@@ -619,9 +704,7 @@ namespace SP2Chinese
             string direct;
             if (TryDirect(text, out direct)) return direct;
 
-            // 恒等行（key == value）是「刻意保留英文」的标记，不是漏译。
-            // 旧实现让它们跑完整套正则流水线并最终 Miss()，把 1708 条英文原文
-            // 刷进 untranslated.txt。这里直接短路，既不记日志也不再尝试模糊匹配。
+            // 恒等行（key == value）表示刻意保留英文，直接短路且不记入未译日志。
             string identity;
             if (_map.TryGetValue(text, out identity) && identity == text) return text;
 
@@ -713,7 +796,7 @@ namespace SP2Chinese
                 if (viaSegment != null) return string.Concat(prefix, viaSegment, suffix);
             }
 
-            Miss(text);
+            if (!ContainsCjk(text)) Miss(text);
             return text;
         }
 
@@ -789,15 +872,7 @@ namespace SP2Chinese
 
                     var localized = e.Value;
                     for (var c = 0; c < caps.Count; c++)
-                    {
-                        var piece = caps[c];
-                        if (piece.Length > 0 && piece.Length <= 80 && piece.IndexOf('\n') < 0)
-                        {
-                            var translated = Apply(piece);
-                            if (translated != piece) piece = translated;
-                        }
-                        localized = ReplaceFirst(localized, Wildcard, piece);
-                    }
+                        localized = ReplaceFirst(localized, Wildcard, caps[c]);
                     return localized;
                 }
             }
