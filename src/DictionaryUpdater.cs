@@ -23,8 +23,7 @@ namespace SP2Chinese
     {
         private static readonly string[] ManifestUrls =
         {
-            // 国内优先走 Gitee 镜像；镜像不可达时再回落 GitHub / jsDelivr。
-            "https://gitee.com/baiyangmuzz/sp2-chinese/raw/master/manifest.json",
+            // 繁體中文分支：GitHub 主源 + jsDelivr 鏡像。
             "https://raw.githubusercontent.com/7884857/SP2-TraditionalChinese/main/manifest.json",
             "https://fastly.jsdelivr.net/gh/7884857/SP2-TraditionalChinese@main/manifest.json",
             "https://cdn.jsdelivr.net/gh/7884857/SP2-TraditionalChinese@main/manifest.json",
@@ -267,8 +266,8 @@ namespace SP2Chinese
                 var ct = winnerCts.Token;
                 var pending = new List<Task<ManifestFetch>>(ManifestUrls.Length);
 
-                // Gitee 优先：先单独给它 700ms，验签通过就直接采纳；
-                // 超时/失败再并行拉其余源，不拖慢整体。
+                // 主源優先：先單獨給它 700ms，驗簽通過就直接採納；
+                // 超時/失敗再並行拉其餘源，不拖慢整體。
                 var gitee = Task.Run(() => FetchOneManifest(ManifestUrls[0], ct));
                 pending.Add(gitee);
                 if (Task.WaitAny(new Task[] { gitee }, 700) == 0)
