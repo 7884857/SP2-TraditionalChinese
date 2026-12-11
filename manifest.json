@@ -1,10 +1,10 @@
 {
-  "modVersion": "1.9.1-zh-tw",
+  "modVersion": "1.9.2-zh-tw",
   "dictVersion": "2a3ca236e098",
-  "dictBuild": "202612092225",
+  "dictBuild": "202612110632",
   "dictRows": 11465,
   "dictSha256": "2a3ca236e0984ebd3cc24ab339e03f919e18a64ea63501c2e529fdb39116a8ef",
-  "generatedAt": "2026-12-09T22:25:56+00:00",
+  "generatedAt": "2026-12-11T06:32:00+00:00",
   "author": "anonTokyo",
   "qqGroup": "",
   "repository": "https://github.com/7884857/SP2-TraditionalChinese",
