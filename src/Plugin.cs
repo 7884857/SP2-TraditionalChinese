@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace SP2Chinese
 {
-    [BepInPlugin("sp2.zh", "SimplePlanes 2 繁體中文 by anonTokyo", "1.9.1")]
+    [BepInPlugin("sp2.zh", "SimplePlanes 2 繁體中文 by anonTokyo", "1.9.2")]
     public class Plugin : BaseUnityPlugin
     {
         private string _dictPath;
@@ -86,8 +86,14 @@ namespace SP2Chinese
             catch { }
 
             FontLoader.MissingPath = Path.Combine(dir, "font_missing.txt");
-            try { FontLoader.Setup(translator.UsedCharacters); }
-            catch (Exception e) { Logger.LogWarning("font setup failed, UI may show tofu boxes: " + e.Message); }
+            try
+            {
+                FontLoader.Setup(translator.UsedCharacters);
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning("font setup failed, UI may show tofu boxes: " + e.Message);
+            }
             Logger.LogInfo(FontLoader.Assets.Count > 0
                 ? "font ready: " + FontLoader.Assets.Count + " atlas(es), " + FontLoader.TotalGlyphs + " glyphs"
                 : "font fallback missing");
