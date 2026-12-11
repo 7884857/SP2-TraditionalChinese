@@ -23,7 +23,8 @@ namespace SP2Chinese
     {
         private static readonly string[] ManifestUrls =
         {
-            // 繁體中文分支：GitHub 主源 + jsDelivr 鏡像。
+            // 国内优先走 Gitee 镜像；镜像不可达时再回落 GitHub / jsDelivr。
+            "https://gitee.com/baiyangmuzz/sp2-chinese/raw/master/manifest.json",
             "https://raw.githubusercontent.com/7884857/SP2-TraditionalChinese/main/manifest.json",
             "https://fastly.jsdelivr.net/gh/7884857/SP2-TraditionalChinese@main/manifest.json",
             "https://cdn.jsdelivr.net/gh/7884857/SP2-TraditionalChinese@main/manifest.json",
@@ -123,8 +124,8 @@ namespace SP2Chinese
                 {
                     RemoteModVersion = remoteMod;
                     SaveCachedMod(localDictPath, remoteMod);
-                    LastStatus = "有新版本插件 " + remoteMod + "（当前 " + localVersion +
-                                 "），请到 QQ 群 1128992783 或 Releases 下载完整包";
+                    LastStatus = "有新版本外掛 " + remoteMod + "（当前 " + localVersion +
+                                 "），請至 GitHub 1128992783 或 Releases 下載完整包";
                     return;
                 }
 
@@ -143,28 +144,28 @@ namespace SP2Chinese
                     // 本地带版本号说明是比线上更新的构建，覆盖只会把修复打回去。
                     if (remoteBuild == 0 || remoteBuild <= localBuild)
                     {
-                        LastStatus = "词库已是本地较新版本（build " + localBuild + "），不覆盖";
+                        LastStatus = "詞庫已是本地較新版本（build " + localBuild + "），不覆蓋";
                         return;
                     }
                 }
 
                 if (string.IsNullOrEmpty(remoteDictId) || remoteDictId == localDictId)
                 {
-                    LastStatus = "词库已是最新（" + remoteDictId + "）";
+                    LastStatus = "詞庫已是最新（" + remoteDictId + "）";
                     return;
                 }
 
                 var url = DictUrl(manifest, "dictionary");
                 if (string.IsNullOrEmpty(url))
                 {
-                    LastStatus = "manifest 裡沒有字典地址";
+                    LastStatus = "manifest 里沒有字典地址";
                     return;
                 }
                 // 下载地址完全由 manifest 指定：限制 scheme 与 host，避免被改成 http://
                 // 或指向任意第三方主机（配合无签名 manifest 的供应链风险）。
                 if (!IsAllowedDictionaryUrl(url))
                 {
-                    LastStatus = "字典地址不在允许列表，已拒绝下载";
+                    LastStatus = "字典地址不在允許列表，已拒絕下載";
                     return;
                 }
 
@@ -191,14 +192,14 @@ namespace SP2Chinese
                 if (body == null)
                 {
                     LastErrorRetryable = true;
-                    LastStatus = "詞庫下載失敗或超过大小上限，继续用本地版本";
+                    LastStatus = "詞庫下載失敗或超過大小上限，繼續用本地版本";
                     return;
                 }
 
                 var actual = Sha256OfBytes(body);
                 if (!string.Equals(expect, actual, StringComparison.OrdinalIgnoreCase))
                 {
-                    LastStatus = "词库哈希不符（期望 " + Short(expect) + "，实际 " + Short(actual) + "），已丢弃";
+                    LastStatus = "詞庫雜湊不符（期望 " + Short(expect) + "，实际 " + Short(actual) + "），已丟棄";
                     return;
                 }
 
@@ -206,12 +207,12 @@ namespace SP2Chinese
                     ? remoteBuild.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     : null;
                 Pending = new Download(body, build, actual, remoteDictId);
-                LastStatus = "已下载新词库 " + remoteDictId + "（" + (body.Length / 1024) + " KB），等待热重载";
+                LastStatus = "已下載新詞庫 " + remoteDictId + "（" + (body.Length / 1024) + " KB），等待熱重載";
             }
             catch (Exception e)
             {
                 LastErrorRetryable = true;
-                LastStatus = "更新检查异常：" + e.GetType().Name + "：" + e.Message;
+                LastStatus = "更新檢查異常：" + e.GetType().Name + "：" + e.Message;
             }
         }
 
@@ -420,21 +421,12 @@ namespace SP2Chinese
         /// </summary>
         private static string MirrorUrl(string url)
         {
-            string rest = null;
-            const string markerTw = "/SP2-TraditionalChinese/";
-            const string markerCn = "/SP2Chinese/";
-            var i = url.IndexOf(markerTw, StringComparison.OrdinalIgnoreCase);
-            if (i >= 0)
-            {
-                rest = url.Substring(i + markerTw.Length);
-            }
-            else
-            {
-                i = url.IndexOf(markerCn, StringComparison.OrdinalIgnoreCase);
-                if (i < 0) return null;
-                rest = url.Substring(i + markerCn.Length);
-            }
+            const string marker = "/SP2Chinese/";
+            var i = url.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) return null;
 
+            var rest = url.Substring(i + marker.Length);
+            // github.com/<repo>/raw/main/<file> 里的 "raw/" 前缀
             if (rest.StartsWith("raw/main/", StringComparison.OrdinalIgnoreCase))
                 rest = rest.Substring("raw/main/".Length);
             else if (rest.StartsWith("main/", StringComparison.OrdinalIgnoreCase))

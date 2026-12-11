@@ -171,10 +171,10 @@ namespace SP2Chinese
             if (remoteVersion == _noticeRemote && !string.IsNullOrEmpty(_notice)) return;
 
             _noticeRemote = remoteVersion;
-            _notice = "【漢化更新】v" + remoteVersion + " 可用（目前 v" + localVersion + "）。\n" +
-                      "可以重新執行安裝器，點「檢查更新」自動升級；\n" +
-                      "也可以到 GitHub Releases 或專案主頁下載最新版。\n" +
-                      "詞庫會繼續自動更新，本提示只涉及外掛本體。";
+            _notice = "【漢化更新】v" + remoteVersion + " 可用（当前 v" + localVersion + "）。\n" +
+                      "可以重新运行安裝器，点「檢查更新」自动升级；\n" +
+                      "也可以到 GitHub Releases 或项目主页下載最新版。\n" +
+                      "詞庫会继续自动更新，本提示只涉及插件本体。";
             _appliedInScene = false;
             _markedInScene = false;
             Log.LogInfo("[SP2Chinese] news notice set: remote " + remoteVersion);
@@ -217,10 +217,8 @@ namespace SP2Chinese
             }
         }
 
-        // ---- Harmony 钩子 ----
-
         /// <summary>
-        /// 拦截 NewsScript.SetNewsText：保存游戏原文为 base，再把汉化提示顶到最前面。
+        /// 拦截 NewsScript.SetNewsText：保存游戏原文为 base，再把漢化提示顶到最前面。
         /// </summary>
         private static void SetNewsTextPrefix(MonoBehaviour __instance, ref string text)
         {
@@ -269,7 +267,7 @@ namespace SP2Chinese
 
         /// <summary>
         /// 从飞行/设计器返回主菜单时，NewsScript.Start 直接用 _cachedWhatsNewText 覆盖 _newsText.Text，
-        /// 不再走 SetNewsText；这里当帧补回汉化提示，且不丢失原新闻文本。
+        /// 不再走 SetNewsText；这里当帧补回漢化提示，且不丢失原新闻文本。
         /// </summary>
         private static void OnNewsStartPostfix(MonoBehaviour __instance)
         {
@@ -307,8 +305,6 @@ namespace SP2Chinese
                 Log.LogWarning("[SP2Chinese] news clicked postfix failed: " + e.Message);
             }
         }
-
-        // ---- 原生对话框与文本写入 ----
 
         /// <summary>原生消息框：只读提示 + 「知道了」，不打开任何链接。</summary>
         private static bool TryShowDialog()
