@@ -15,7 +15,6 @@ namespace SP2Chinese
     public class Plugin : BaseUnityPlugin
     {
         private string _dictPath;
-        private string _logPath;
         private string _buildPath;
         private DateTime _mtime;
 
@@ -25,26 +24,28 @@ namespace SP2Chinese
         private const float RetryInterval = 120f;
         private const int MaxUpdateAttempts = 3;
 
-        private DictionaryUpdater.Download _pendingHandled;
-        private string _lastUpdateStatus;
+        private int _lastUpdateSeq;
         private ConfigEntry<bool> _autoUpdate;
+        private ConfigEntry<bool> _logUntranslated;
         private string _lastRemoteMod;
 
         private void Awake()
         {
             var dir = Path.GetDirectoryName(Info.Location);
             _dictPath = Path.Combine(dir, "dictionary_zh_cn.tsv");
-            _logPath = Path.Combine(dir, "untranslated.txt");
             _buildPath = Path.Combine(dir, "loaded-build.txt");
 
-            var translator = new Translator(_dictPath, _logPath);
+            _autoUpdate = Config.Bind("更新", "自動檢查詞庫更新", true,
+                "插件加载后检查是否发布了新词库。只下载词典（数据文件），不会下载或替换程序本体。");
+            _logUntranslated = Config.Bind("调试", "记录未翻译文本", false,
+                "仅维护者排查漏译时开启：将未命中的界面文本写入插件目录 untranslated.txt。普通玩家请保持关闭。");
+
+            var logPath = _logUntranslated.Value ? Path.Combine(dir, "untranslated.txt") : null;
+            var translator = Translator.Initialize(logPath);
+            TryLoadLocalDictionary();
             var localVersion = Info.Metadata.Version.ToString();
 
-            _autoUpdate = Config.Bind("更新", "自動檢查詞庫更新", true,
-                "外掛載入後立即檢查 GitHub 是否發布了新詞庫。只下載詞典（資料檔），不會下載或替換程式本體。");
-
             MachineIdentifiers.Load();
-            _mtime = File.GetLastWriteTime(_dictPath);
 
             if (_autoUpdate.Value)
             {
@@ -85,10 +86,9 @@ namespace SP2Chinese
             }
             catch { }
 
-            FontLoader.MissingPath = Path.Combine(dir, "font_missing.txt");
             try
             {
-                FontLoader.Setup(translator.UsedCharacters);
+                FontLoader.Setup(translator.CollectNonAsciiValueChars());
             }
             catch (Exception e)
             {
@@ -99,8 +99,7 @@ namespace SP2Chinese
                 : "font fallback missing");
 
             SceneManager.sceneLoaded += OnSceneLoaded;
-            var now = Time.realtimeSinceStartup;
-            _nextTick = now + 1f;
+            _nextTick = Time.realtimeSinceStartup + 1f;
             Logger.LogInfo("SP2 Traditional Chinese " + localVersion + " by anonTokyo | based on SP2Chinese | " +
                 "github.com/7884857/SP2-TraditionalChinese | " + MachineIdentifiers.Count + " identifiers, patches " + patches);
         }
@@ -109,11 +108,6 @@ namespace SP2Chinese
         {
             TmpHook.ScanActiveScene();
             NewsNotice.OnSceneLoaded(scene.name);
-        }
-
-        private void OnApplicationQuit()
-        {
-            try { if (Translator.I != null) Translator.I.FlushLog(); } catch { }
         }
 
         private string ResolveRemoteMod(string fallback)
@@ -128,9 +122,11 @@ namespace SP2Chinese
             var harmony = new Harmony("sp2.zh");
             var applied = 0;
             var failed = new List<string>();
+
             Type[] types;
             try { types = typeof(Plugin).Assembly.GetTypes(); }
             catch (Exception e) { Logger.LogError("cannot enumerate types: " + e.Message); return "0/0"; }
+
             foreach (var type in types)
             {
                 if (type == null || !type.IsClass) continue;
@@ -146,6 +142,7 @@ namespace SP2Chinese
                     Logger.LogWarning("[SP2Chinese] patch " + type.Name + " skipped: " + e.Message);
                 }
             }
+
             return applied + "/" + (applied + failed.Count) +
                    (failed.Count > 0 ? " (failed: " + string.Join(",", failed.ToArray()) + ")" : "");
         }
@@ -153,12 +150,15 @@ namespace SP2Chinese
         private void Update()
         {
             ToggleKey.Update();
+
             var nowRt = Time.realtimeSinceStartup;
             if (nowRt < _nextTick) return;
             _nextTick = nowRt + 1f;
+
             PollDictionaryUpdater(nowRt);
             PollLocalHotReload();
             Translator.I.FlushLogIfDue();
+
             var remoteMod = ResolveRemoteMod(DictionaryUpdater.RemoteModVersion);
             if (!string.IsNullOrEmpty(remoteMod) && remoteMod != _lastRemoteMod)
             {
@@ -171,98 +171,90 @@ namespace SP2Chinese
         private void PollDictionaryUpdater(float nowRt)
         {
             if (_autoUpdate == null || !_autoUpdate.Value) return;
-            var status = DictionaryUpdater.LastStatus;
-            if (!string.IsNullOrEmpty(status) && status != _lastUpdateStatus)
+
+            var seq = DictionaryUpdater.StatusSeq;
+            if (seq != _lastUpdateSeq)
             {
-                _lastUpdateStatus = status;
-                Logger.LogInfo("[更新] " + status);
-                if (DictionaryUpdater.LastErrorRetryable)
+                _lastUpdateSeq = seq;
+                Logger.LogInfo("[更新] " + DictionaryUpdater.LastStatus);
+                var pending = DictionaryUpdater.TakePending();
+                bool retry = DictionaryUpdater.LastErrorRetryable;
+                if (pending != null)
                 {
-                    if (_updateAttempts < MaxUpdateAttempts)
+                    try
                     {
-                        _nextRetry = nowRt + RetryInterval;
-                        _updateAttempts++;
+                        Translator.I.Install(_dictPath, pending);
+                        _mtime = File.GetLastWriteTimeUtc(_dictPath);
+                        RefreshTranslations();
+                        Logger.LogInfo("詞庫更新完成，構建號 " + pending.Build);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogWarning("词库更新失败：" + ex.Message);
+                        retry = true;
                     }
                 }
-                else { _nextRetry = 0f; }
+
+                _nextRetry = retry && _updateAttempts < MaxUpdateAttempts ? nowRt + RetryInterval : 0f;
+                if (!retry) _updateAttempts = 0;
             }
+
             if (_nextRetry > 0f && nowRt >= _nextRetry)
             {
                 _nextRetry = 0f;
+                _updateAttempts++;
                 DictionaryUpdater.Retry(_dictPath, Info.Metadata.Version.ToString());
             }
-            var pending = DictionaryUpdater.Pending;
-            if (pending != null && !ReferenceEquals(pending, _pendingHandled))
+        }
+
+        private DateTime _nextLocalAttempt;
+
+        private bool TryLoadLocalDictionary()
+        {
+            try
             {
-                _pendingHandled = pending;
-                ApplyDownloadedDictionary(pending);
-                DictionaryUpdater.Pending = null;
+                var modified = File.GetLastWriteTimeUtc(_dictPath);
+                if (modified == _mtime) return false;
+                Translator.I.Load(_dictPath);
+                _mtime = modified;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _nextLocalAttempt = DateTime.UtcNow.AddSeconds(5);
+                Logger.LogWarning("词库读取失败，保留当前翻译并稍后重试：" + ex.Message);
+                return false;
             }
         }
 
         private void PollLocalHotReload()
         {
-            var now = File.GetLastWriteTime(_dictPath);
-            if (now == _mtime) return;
-            _mtime = now;
-            Translator.I.Load(_dictPath);
-            FontLoader.Ensure(Translator.I.UsedCharacters);
-            TmpHook.ScanActiveScene();
+            if (DateTime.UtcNow >= _nextLocalAttempt && TryLoadLocalDictionary()) RefreshTranslations();
         }
 
-        private void ApplyDownloadedDictionary(DictionaryUpdater.Download dl)
+        private void RefreshTranslations()
         {
-            var bak = _dictPath + ".bak-auto";
-            var tmp = _dictPath + ".installing";
-            var buildPath = Path.Combine(Path.GetDirectoryName(_dictPath), "dict.build");
-            var bakBuild = buildPath + ".bak-auto";
-            var replaced = false;
             try
             {
-                var actual = DictionaryUpdater.Sha256OfBytes(dl.Bytes);
-                if (!string.Equals(actual, dl.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    Logger.LogWarning("dictionary auto-update aborted: bytes changed after verification");
-                    return;
-                }
-                if (File.Exists(_dictPath)) File.Copy(_dictPath, bak, true);
-                if (File.Exists(buildPath)) File.Copy(buildPath, bakBuild, true);
-                File.WriteAllBytes(tmp, dl.Bytes);
-                if (File.Exists(_dictPath))
-                    File.Replace(tmp, _dictPath, bak);
-                else
-                    File.Move(tmp, _dictPath);
-                replaced = true;
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                if (!string.IsNullOrEmpty(dl.Build))
-                    File.WriteAllText(buildPath, dl.Build, new UTF8Encoding(false));
-                Translator.I.Load(_dictPath);
-                FontLoader.Ensure(Translator.I.UsedCharacters);
-                _mtime = File.GetLastWriteTime(_dictPath);
+                FontLoader.Ensure(Translator.I.CollectNonAsciiValueChars());
                 TmpHook.ScanActiveScene();
-                Logger.LogInfo("dictionary auto-updated: " + Translator.I.Count + " entries");
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                Logger.LogWarning("dictionary auto-update failed, rolling back: " + e.Message);
-                try
-                {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    if (replaced && File.Exists(bak))
-                    {
-                        File.Copy(bak, _dictPath, true);
-                        if (File.Exists(bakBuild)) File.Copy(bakBuild, buildPath, true);
-                        Translator.I.Load(_dictPath);
-                        FontLoader.Ensure(Translator.I.UsedCharacters);
-                        _mtime = File.GetLastWriteTime(_dictPath);
-                        TmpHook.ScanActiveScene();
-                    }
-                }
-                catch (Exception e2) { Logger.LogWarning("rollback failed: " + e2.Message); }
+                Logger.LogWarning("词库已加载，刷新界面失败：" + ex.Message);
             }
+        }
+
+        private void OnApplicationQuit()
+        {
+            Translator.I?.FlushLog();
         }
     }
 
+    /// <summary>
+    /// 修复 BepInEx Doorstop（游戏根目录 winhttp.dll）导致 Application.OpenURL 拉起
+    /// explorer.exe 时误加载代理 DLL 报 0xc0000142 的问题。
+    /// </summary>
     [HarmonyPatch(typeof(Application), "OpenURL", new Type[] { typeof(string) })]
     internal static class OpenUrlDoorstopPatch
     {
@@ -272,6 +264,7 @@ namespace SP2Chinese
             if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                 !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 return true;
+
             try
             {
                 Process.Start(new ProcessStartInfo
